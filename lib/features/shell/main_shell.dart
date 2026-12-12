@@ -2,10 +2,12 @@ import 'package:flutter/material.dart';
 
 import '../../core/theme/app_colors.dart';
 import '../home/home_screen.dart';
+import '../leaderboard/leaderboard_screen.dart';
 import '../matches/matches_screen.dart';
+import '../predictions/predictions_hub_screen.dart';
 import '../profile/profile_screen.dart';
 
-/// Hosts the three bottom-nav tabs and keeps each tab's state alive.
+/// Hosts the main bottom-nav tabs and keeps each tab's state alive.
 class MainShell extends StatefulWidget {
   const MainShell({super.key});
 
@@ -24,8 +26,15 @@ class _MainShellState extends State<MainShell> {
       body: IndexedStack(
         index: _index,
         children: [
-          HomeScreen(onViewAll: () => _selectTab(1)),
+          HomeScreen(
+            onViewAll: () => _selectTab(1),
+            onOpenPredictions: () => _selectTab(2),
+            onOpenLeaderboard: () => _selectTab(3),
+            onOpenProfile: () => _selectTab(4),
+          ),
           const MatchesScreen(),
+          const PredictionsHubScreen(),
+          const LeaderboardScreen(),
           const ProfileScreen(),
         ],
       ),
@@ -43,6 +52,8 @@ class _BottomNav extends StatelessWidget {
   static const _items = [
     (Icons.home_outlined, Icons.home_rounded, 'Home'),
     (Icons.calendar_month_outlined, Icons.calendar_month, 'Matches'),
+    (Icons.online_prediction_outlined, Icons.online_prediction_rounded, 'Predict'),
+    (Icons.leaderboard_outlined, Icons.leaderboard_rounded, 'Ranks'),
     (Icons.person_outline, Icons.person, 'Profile'),
   ];
 
@@ -100,22 +111,23 @@ class _NavItem extends StatelessWidget {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(selected ? activeIcon : icon, color: color, size: 26),
+          Icon(selected ? activeIcon : icon, color: color, size: 24),
           const SizedBox(height: 2),
           Text(
             label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(
               color: color,
-              fontSize: 12,
+              fontSize: 11,
               fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
             ),
           ),
           const SizedBox(height: 4),
-          // Green underline under the active tab, as in the design.
           AnimatedContainer(
             duration: const Duration(milliseconds: 200),
             height: 3,
-            width: selected ? 24 : 0,
+            width: selected ? 22 : 0,
             decoration: BoxDecoration(
               color: AppColors.primary,
               borderRadius: BorderRadius.circular(2),

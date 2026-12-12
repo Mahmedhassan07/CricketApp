@@ -117,8 +117,8 @@ List<Match> _buildMatches() {
   return [
     _indVsPak(now),
     _saVsNz(now),
-    _ausVsEng(),
-    _slVsBan(),
+    _ausVsEng(now),
+    _slVsBan(now),
     _engVsWi(),
     _pakVsAus(),
   ];
@@ -336,7 +336,7 @@ Match _saVsNz(DateTime now) {
 }
 
 /// UPCOMING – ODI.
-Match _ausVsEng() {
+Match _ausVsEng(DateTime now) {
   return Match(
     id: 'aus-eng-odi1',
     series: 'ODI Series',
@@ -345,7 +345,7 @@ Match _ausVsEng() {
     status: MatchStatus.upcoming,
     team1: _aus,
     team2: _eng,
-    startTime: DateTime(2026, 11, 8, 9, 0),
+    startTime: now.add(const Duration(hours: 18)),
     venue: 'Perth Stadium, Perth',
     team1Squad: [
       _p('Travis Head', _bt),
@@ -377,7 +377,7 @@ Match _ausVsEng() {
 }
 
 /// UPCOMING – Test.
-Match _slVsBan() {
+Match _slVsBan(DateTime now) {
   return Match(
     id: 'sl-ban-test2',
     series: 'Test Series',
@@ -386,7 +386,7 @@ Match _slVsBan() {
     status: MatchStatus.upcoming,
     team1: _sl,
     team2: _ban,
-    startTime: DateTime(2026, 11, 12, 10, 0),
+    startTime: now.add(const Duration(days: 2)),
     venue: 'Galle International Stadium, Galle',
     team1Squad: [
       _p('Pathum Nissanka', _bt),

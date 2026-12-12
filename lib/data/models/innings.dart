@@ -9,6 +9,11 @@ class Partnership {
 
   final int runs;
   final int balls;
+
+  factory Partnership.fromJson(Map<String, dynamic> json) => Partnership(
+        runs: (json['runs'] as num).toInt(),
+        balls: (json['balls'] as num).toInt(),
+      );
 }
 
 class Innings {
@@ -60,4 +65,29 @@ class Innings {
     }
     return null;
   }
+
+  factory Innings.fromJson(Map<String, dynamic> json) => Innings(
+        battingTeam: Team.fromJson(json['battingTeam'] as Map<String, dynamic>),
+        runs: (json['runs'] as num).toInt(),
+        wickets: (json['wickets'] as num).toInt(),
+        balls: (json['balls'] as num).toInt(),
+        batting: (json['batting'] as List<dynamic>? ?? [])
+            .map((e) => BattingEntry.fromJson(e as Map<String, dynamic>))
+            .toList(),
+        bowling: (json['bowling'] as List<dynamic>? ?? [])
+            .map((e) => BowlingEntry.fromJson(e as Map<String, dynamic>))
+            .toList(),
+        extras: json['extras'] != null
+            ? Extras.fromJson(json['extras'] as Map<String, dynamic>)
+            : const Extras(),
+        yetToBat: (json['yetToBat'] as List<dynamic>? ?? [])
+            .map((e) => e.toString())
+            .toList(),
+        overs: (json['overs'] as List<dynamic>? ?? [])
+            .map((e) => OverSummary.fromJson(e as Map<String, dynamic>))
+            .toList(),
+        partnership: json['partnership'] != null
+            ? Partnership.fromJson(json['partnership'] as Map<String, dynamic>)
+            : null,
+      );
 }

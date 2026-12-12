@@ -126,6 +126,31 @@ class _InningsSection extends StatelessWidget {
           for (final b in innings.batting) StatRows.batter(b, live: isLive),
         ],
       ),
+      if (innings.yetToBat.isNotEmpty)
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: const BoxDecoration(
+            border: Border(top: BorderSide(color: AppColors.border)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Yet to bat',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.textSecondary,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                innings.yetToBat.join(', '),
+                style: const TextStyle(fontSize: 12.5, color: AppColors.textPrimary),
+              ),
+            ],
+          ),
+        ),
       StatTable.bowling(
         rows: [for (final b in innings.bowling) StatRows.bowler(b)],
       ),

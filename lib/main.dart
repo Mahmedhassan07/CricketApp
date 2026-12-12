@@ -1,13 +1,23 @@
 import 'package:flutter/material.dart';
 
+import 'core/config/app_config.dart';
 import 'core/theme/app_theme.dart';
+import 'data/services/api_client.dart';
+import 'data/services/api_match_service.dart';
 import 'data/services/app_services.dart';
+import 'data/services/backend_service.dart';
 import 'data/services/mock_match_service.dart';
 import 'features/auth/login_screen.dart';
 
 void main() {
-  // Swap this for your API-backed service later; no screen changes needed.
-  AppServices.matches = MockMatchService();
+  if (AppConfig.useLocalMock) {
+    AppServices.matches = MockMatchService();
+    AppServices.backend = MockBackendService();
+  } else {
+    final client = ApiClient(baseUrl: AppConfig.baseUrl);
+    AppServices.matches = ApiMatchService(client);
+    AppServices.backend = ApiBackendService(client);
+  }
 
   runApp(const CricketLiveApp());
 }

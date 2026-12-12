@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/theme/app_colors.dart';
 import '../../data/models/match.dart';
+import '../predictions/prediction_screen.dart';
 import 'tabs/info_tab.dart';
 import 'tabs/live_tab.dart';
 import 'tabs/overs_tab.dart';
@@ -38,6 +39,18 @@ class MatchDetailsScreen extends StatelessWidget {
             fontWeight: FontWeight.w700,
           ),
           title: Text(match.shortTitle),
+          actions: [
+            TextButton.icon(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => PredictionScreen(match: match),
+                ),
+              ),
+              style: TextButton.styleFrom(foregroundColor: Colors.white),
+              icon: const Icon(Icons.online_prediction_rounded, size: 20),
+              label: const Text('Predict'),
+            ),
+          ],
           bottom: TabBar(
             isScrollable: true,
             tabAlignment: TabAlignment.start,

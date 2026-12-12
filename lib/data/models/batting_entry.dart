@@ -25,4 +25,14 @@ class BattingEntry {
   bool get isNotOut => dismissal == null;
 
   double get strikeRate => balls == 0 ? 0 : runs * 100 / balls;
+
+  factory BattingEntry.fromJson(Map<String, dynamic> json) => BattingEntry(
+        playerName: json['playerName'] as String,
+        runs: (json['runs'] as num).toInt(),
+        balls: (json['balls'] as num).toInt(),
+        fours: (json['fours'] as num?)?.toInt() ?? 0,
+        sixes: (json['sixes'] as num?)?.toInt() ?? 0,
+        dismissal: json['dismissal'] as String?,
+        onStrike: json['onStrike'] as bool? ?? false,
+      );
 }

@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_theme.dart';
-//import '../../../core/utils/formatters.dart';
+import '../../../core/utils/formatters.dart';
 import '../../../core/widgets/status_badge.dart';
 import '../../../core/widgets/team_flag.dart';
 import '../../../data/models/match.dart';
@@ -131,25 +131,28 @@ class _UpcomingBody extends StatelessWidget {
         Expanded(
           child: Column(
             children: [
-              // Text(
-              //   Formatters.date(match.startTime),
-              //   style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
-              // ),
+              Text(
+                Formatters.date(match.startTime),
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
+              ),
               const SizedBox(height: 2),
-              // Text(
-              //   Formatters.time(match.startTime),
-              //   style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
-              // ),
+              Text(
+                Formatters.time(match.startTime),
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+              ),
               const SizedBox(height: 2),
-              // const Text(
-              //   '(Local Time)',
-              //   style: TextStyle(fontSize: 11, color: AppColors.textMuted),
-              // ),
+              const Text(
+                'Tap to view / predict',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 11, color: AppColors.primary),
+              ),
             ],
           ),
         ),
         const _VsChip(),
-        const Spacer(),
+        const SizedBox(width: 8),
         _TeamColumn(team: match.team2),
         const SizedBox(width: 4),
         const Icon(Icons.chevron_right, color: AppColors.textMuted),

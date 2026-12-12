@@ -115,4 +115,41 @@ class Match {
         return toss;
     }
   }
+
+  bool get isPredictionOpen =>
+      status == MatchStatus.upcoming && DateTime.now().isBefore(startTime);
+
+  factory Match.fromJson(Map<String, dynamic> json) => Match(
+        id: json['id'] as String,
+        series: json['series'] as String,
+        stage: json['stage'] as String,
+        format: switch (json['format'] as String? ?? 't20') {
+          'odi' => MatchFormat.odi,
+          'test' => MatchFormat.test,
+          _ => MatchFormat.t20,
+        },
+        status: switch (json['status'] as String? ?? 'upcoming') {
+          'live' => MatchStatus.live,
+          'completed' => MatchStatus.completed,
+          _ => MatchStatus.upcoming,
+        },
+        team1: Team.fromJson(json['team1'] as Map<String, dynamic>),
+        team2: Team.fromJson(json['team2'] as Map<String, dynamic>),
+        startTime: DateTime.parse(json['startTime'] as String).toLocal(),
+        venue: json['venue'] as String,
+        toss: json['toss'] as String?,
+        result: json['result'] as String?,
+        umpires: (json['umpires'] as List<dynamic>? ?? [])
+            .map((e) => e.toString())
+            .toList(),
+        innings: (json['innings'] as List<dynamic>? ?? [])
+            .map((e) => Innings.fromJson(e as Map<String, dynamic>))
+            .toList(),
+        team1Squad: (json['team1Squad'] as List<dynamic>? ?? [])
+            .map((e) => Player.fromJson(e as Map<String, dynamic>))
+            .toList(),
+        team2Squad: (json['team2Squad'] as List<dynamic>? ?? [])
+            .map((e) => Player.fromJson(e as Map<String, dynamic>))
+            .toList(),
+      );
 }

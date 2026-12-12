@@ -17,4 +17,15 @@ class Player {
         PlayerRole.allRounder => 'All-rounder',
         PlayerRole.wicketKeeper => 'Wicket-keeper',
       };
+
+  factory Player.fromJson(Map<String, dynamic> json) => Player(
+        name: json['name'] as String,
+        role: switch (json['role'] as String? ?? 'batter') {
+          'bowler' => PlayerRole.bowler,
+          'allRounder' => PlayerRole.allRounder,
+          'wicketKeeper' => PlayerRole.wicketKeeper,
+          _ => PlayerRole.batter,
+        },
+        isCaptain: json['isCaptain'] as bool? ?? false,
+      );
 }

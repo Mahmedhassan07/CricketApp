@@ -16,4 +16,12 @@ class OverSummary {
         if (ball == 'Wd' || ball == 'Nb') return sum + 1;
         return sum + (int.tryParse(ball) ?? 0);
       });
+
+  factory OverSummary.fromJson(Map<String, dynamic> json) => OverSummary(
+        number: (json['number'] as num).toInt(),
+        bowler: json['bowler'] as String,
+        balls: (json['balls'] as List<dynamic>? ?? [])
+            .map((e) => e.toString())
+            .toList(),
+      );
 }

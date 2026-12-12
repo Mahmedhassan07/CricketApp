@@ -21,4 +21,12 @@ class Team {
 
   /// Fallback circle color (ARGB) used when there's no flag.
   final int colorValue;
+
+  factory Team.fromJson(Map<String, dynamic> json) => Team(
+        id: json['id'] as String,
+        name: json['name'] as String,
+        shortName: json['shortName'] as String,
+        flagCode: json['flagCode'] as String?,
+        colorValue: (json['colorValue'] as num?)?.toInt() ?? 0xFF15803D,
+      );
 }

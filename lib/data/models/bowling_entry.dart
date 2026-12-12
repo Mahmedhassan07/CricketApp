@@ -23,4 +23,13 @@ class BowlingEntry {
   String get overs => '${balls ~/ 6}.${balls % 6}';
 
   double get economy => balls == 0 ? 0 : runs * 6 / balls;
+
+  factory BowlingEntry.fromJson(Map<String, dynamic> json) => BowlingEntry(
+        playerName: json['playerName'] as String,
+        balls: (json['balls'] as num).toInt(),
+        runs: (json['runs'] as num).toInt(),
+        wickets: (json['wickets'] as num).toInt(),
+        maidens: (json['maidens'] as num?)?.toInt() ?? 0,
+        isBowling: json['isBowling'] as bool? ?? false,
+      );
 }

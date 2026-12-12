@@ -3,13 +3,21 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:my_first_app/data/models/match.dart';
 import 'package:my_first_app/data/services/app_services.dart';
+import 'package:my_first_app/data/services/backend_service.dart';
 import 'package:my_first_app/data/services/mock_match_service.dart';
+import 'package:my_first_app/features/auth/register_screen.dart';
+import 'package:my_first_app/features/leaderboard/leaderboard_screen.dart';
 import 'package:my_first_app/features/match_details/match_details_screen.dart';
 import 'package:my_first_app/features/matches/matches_screen.dart';
+import 'package:my_first_app/features/predictions/prediction_screen.dart';
+import 'package:my_first_app/features/shell/main_shell.dart';
 import 'package:my_first_app/main.dart';
 
 void main() {
-  setUp(() => AppServices.matches = MockMatchService());
+  setUp(() {
+    AppServices.matches = MockMatchService();
+    AppServices.backend = MockBackendService();
+  });
 
   group('Mock data', () {
     test('has 2 live, 2 upcoming and 2 completed matches', () async {
@@ -94,7 +102,6 @@ void main() {
     // Matches tab with every filter.
     await tester.pumpWidget(const MaterialApp(home: MatchesScreen()));
     await tester.pumpAndSettle();
-    // "All" is the initial filter, already rendered above.
     for (final f in ['Live', 'Upcoming', 'Completed']) {
       final chip = find.widgetWithText(ChoiceChip, f);
       await tester.ensureVisible(chip);
@@ -102,5 +109,63 @@ void main() {
       await tester.tap(chip);
       await tester.pumpAndSettle();
     }
+  });
+
+  testWidgets('register, submit prediction, and view leaderboard',
+      (tester) async {
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.reset);
+
+    // Registration screen renders all required fields
+    await tester.pumpWidget(const MaterialApp(home: RegisterScreen()));
+    expect(find.text('Username'), findsOneWidget);
+    expect(find.text('Email'), findsOneWidget);
+    expect(find.text('Mobile Number'), findsOneWidget);
+    expect(find.text('Country'), findsOneWidget);
+    expect(find.text('Password'), findsOneWidget);
+
+    // Log in via mock backend and open PredictionScreen for upcoming match
+    await AppServices.backend.login(email: 'user@wicketly.app', password: 'pw');
+    final upcoming = await tester.runAsync(
+      () => MockMatchService().getMatchById('aus-eng-odi1'),
+    );
+    await tester.pumpWidget(MaterialApp(home: PredictionScreen(match: upcoming!)));
+    await tester.pumpAndSettle();
+
+    expect(find.text('1. Match Winner'), findsOneWidget);
+    expect(find.text('2. Final Team Score'), findsOneWidget);
+
+    await tester.tap(find.text('Submit Winner Prediction'));
+    await tester.pumpAndSettle();
+    expect(find.text('Submitted'), findsOneWidget);
+
+    await tester.scrollUntilVisible(
+      find.text('3. Individual Player Runs'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('3. Individual Player Runs'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('4. Top-Performing Bowler'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('4. Top-Performing Bowler'), findsOneWidget);
+
+    // Leaderboard screen displays entries and reward info
+    await tester.pumpWidget(const MaterialApp(home: LeaderboardScreen()));
+    await tester.pumpAndSettle();
+    expect(find.text('Points Leaderboard'), findsOneWidget);
+    expect(find.text('AaravSharma'), findsOneWidget);
+
+    // MainShell tabs (Predict, Ranks, Profile) render cleanly on 360dp
+    await tester.pumpWidget(const MaterialApp(home: MainShell()));
+    await tester.pumpAndSettle();
+    for (final tabLabel in ['Matches', 'Predict', 'Ranks', 'Profile']) {
+      await tester.tap(find.text(tabLabel).last);
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('Total Points'), findsOneWidget);
   });
 }
