@@ -1,0 +1,7 @@
+.env
+.env.*
+data/
+test/
+*.db
+*.db-shm
+*.db-wal

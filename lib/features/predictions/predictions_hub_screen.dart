@@ -10,7 +10,7 @@ import '../../data/models/match.dart';
 import '../../data/services/app_services.dart';
 import '../auth/login_screen.dart';
 import 'prediction_screen.dart';
-
+import '../shell/full_match.dart';
 class PredictionsHubScreen extends StatefulWidget {
   const PredictionsHubScreen({super.key});
 
@@ -37,7 +37,9 @@ class _PredictionsHubScreenState extends State<PredictionsHubScreen> {
 
   Future<void> _refresh() async {
     final next = _load();
-    setState(() => _future = next);
+    setState(() {
+      _future = next;
+    });
     await next;
   }
 
@@ -149,7 +151,7 @@ class _UpcomingPredictList extends StatelessWidget {
               borderRadius: BorderRadius.circular(16),
               onTap: () async {
                 await Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => PredictionScreen(match: m)),
+                  MaterialPageRoute(builder: (_) => FullMatch(match: m, builder: (full) => PredictionScreen(match: full))),
                 );
                 await onRefresh();
               },

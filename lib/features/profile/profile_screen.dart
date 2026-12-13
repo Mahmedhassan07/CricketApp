@@ -45,7 +45,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
   Future<void> _refresh() async {
     if (!AppServices.backend.isLoggedIn) return;
     final next = AppServices.backend.getProfile();
-    setState(() => _profileFuture = next);
+    setState(() {
+      _profileFuture = next;
+    });
     await next;
   }
 

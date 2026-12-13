@@ -8,7 +8,7 @@ import '../../../core/widgets/team_flag.dart';
 import '../../../data/models/match.dart';
 import '../../../data/models/team.dart';
 import '../../match_details/match_details_screen.dart';
-
+import '../../shell/full_match.dart';
 /// Match card used on Home and in the Matches tab.
 /// Live/completed cards show scores; upcoming cards show date and time.
 class MatchCard extends StatelessWidget {
@@ -18,7 +18,7 @@ class MatchCard extends StatelessWidget {
 
   void _open(BuildContext context) {
     Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => MatchDetailsScreen(match: match)),
+      MaterialPageRoute(builder: (_) => FullMatch(match: match, builder: (m) => MatchDetailsScreen(match: m))),
     );
   }
 

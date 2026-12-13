@@ -1,4 +1,4 @@
-const { DEFAULT_SCORING_RULES, getCurrentMonthKey, rowToMatch } = require('./db');
+const { DEFAULT_SCORING_RULES, getCurrentMonthKey, parseJson, rowToMatch } = require('./db');
 
 const COUNTRY_NEIGHBORS = {
   india: ['india', 'sri lanka', 'bangladesh', 'uae', 'pakistan', 'australia', 'england'],
@@ -27,14 +27,14 @@ function mergeRules(base, patch) {
   };
 }
 
-function getScoringRules(db) {
-  const row = db.prepare('SELECT config_json, updated_at FROM scoring_rules WHERE id = 1').get();
+async function getScoringRules(db) {
+  const row = await db.queryOne('SELECT config_json, updated_at FROM scoring_rules WHERE id = 1');
   if (!row) return { ...DEFAULT_SCORING_RULES };
-  return mergeRules(DEFAULT_SCORING_RULES, JSON.parse(row.config_json));
+  return mergeRules(DEFAULT_SCORING_RULES, parseJson(row.config_json, {}));
 }
 
-function updateScoringRules(db, patch) {
-  const current = getScoringRules(db);
+async function updateScoringRules(db, patch) {
+  const current = await getScoringRules(db);
   const next = mergeRules(current, patch || {});
   const numericFields = [
     ['winner', 'exactPoints'],
@@ -59,8 +59,10 @@ function updateScoringRules(db, patch) {
     next[group][key] = Math.round(val);
   }
   const nowIso = new Date().toISOString();
-  db.prepare('UPDATE scoring_rules SET config_json = ?, updated_at = ? WHERE id = 1')
-    .run(JSON.stringify(next), nowIso);
+  await db.execute('UPDATE scoring_rules SET config_json = $1, updated_at = $2 WHERE id = 1', [
+    JSON.stringify(next),
+    nowIso,
+  ]);
   return next;
 }
 
@@ -210,25 +212,28 @@ function scorePrediction(prediction, match, rules) {
   return { points: 0, breakdown: 'Unknown prediction type' };
 }
 
-function getActiveMonthKey(db) {
-  const row = db
-    .prepare("SELECT month_key FROM monthly_competitions WHERE status = 'active' ORDER BY month_key DESC LIMIT 1")
-    .get();
+async function getActiveMonthKey(db) {
+  const row = await db.queryOne(
+    "SELECT month_key FROM monthly_competitions WHERE status = 'active' ORDER BY month_key DESC LIMIT 1"
+  );
   if (row) return row.month_key;
   const fallback = getCurrentMonthKey();
-  db.prepare("INSERT OR IGNORE INTO monthly_competitions (month_key, status) VALUES (?, 'active')")
-    .run(fallback);
+  await db.execute(
+    "INSERT INTO monthly_competitions (month_key, status) VALUES ($1, 'active') ON CONFLICT (month_key) DO NOTHING",
+    [fallback]
+  );
   return fallback;
 }
 
-function selectEligibleSeriesForWinner(db, winnerCountry, referenceDateIso) {
+async function selectEligibleSeriesForWinner(db, winnerCountry, referenceDateIso) {
   const refDate = (referenceDateIso || new Date().toISOString()).slice(0, 10);
-  let seriesList = db
-    .prepare('SELECT * FROM upcoming_series WHERE start_date >= ? ORDER BY start_date ASC')
-    .all(refDate);
+  let seriesList = await db.query(
+    'SELECT * FROM upcoming_series WHERE start_date >= $1 ORDER BY start_date ASC',
+    [refDate]
+  );
 
   if (seriesList.length === 0) {
-    seriesList = db.prepare('SELECT * FROM upcoming_series ORDER BY start_date ASC').all();
+    seriesList = await db.query('SELECT * FROM upcoming_series ORDER BY start_date ASC');
   }
   if (seriesList.length === 0) {
     return {
@@ -266,8 +271,11 @@ function nextMonthKey(monthKey) {
   return getCurrentMonthKey(nextDate);
 }
 
-function closeMonth(db, monthKey, options = {}) {
-  const comp = db.prepare('SELECT month_key, status FROM monthly_competitions WHERE month_key = ?').get(monthKey);
+async function closeMonth(db, monthKey, options = {}) {
+  const comp = await db.queryOne(
+    'SELECT month_key, status FROM monthly_competitions WHERE month_key = $1',
+    [monthKey]
+  );
   if (!comp) {
     throw new Error(`Competition month ${monthKey} not found`);
   }
@@ -277,10 +285,9 @@ function closeMonth(db, monthKey, options = {}) {
 
   const nowIso = (options.closedAt ? new Date(options.closedAt) : new Date()).toISOString();
 
-  db.exec('BEGIN');
-  try {
-    const standings = db
-      .prepare(`
+  return db.transaction(async (tx) => {
+    const standings = await tx.query(
+      `
         SELECT
           mup.user_id,
           mup.points,
@@ -289,41 +296,29 @@ function closeMonth(db, monthKey, options = {}) {
           u.country
         FROM monthly_user_points mup
         JOIN users u ON u.id = mup.user_id
-        WHERE mup.month_key = ?
+        WHERE mup.month_key = $1
         ORDER BY mup.points DESC, mup.predictions_count DESC, u.id ASC
-      `)
-      .all(monthKey);
-
-    const insertArchive = db.prepare(`
-      INSERT INTO monthly_leaderboard_archives (
-        month_key, user_id, username, country, total_points, final_rank, archived_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(month_key, user_id) DO UPDATE SET
-        total_points = excluded.total_points,
-        final_rank = excluded.final_rank,
-        archived_at = excluded.archived_at
-    `);
-
-    const insertReward = db.prepare(`
-      INSERT OR IGNORE INTO monthly_rewards (
-        month_key, user_id, final_rank, reward_tier, winner_country,
-        eligible_series, series_country, match_venue, status, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending_verification', ?)
-    `);
+      `,
+      [monthKey]
+    );
 
     const archived = [];
     const rewards = [];
 
-    standings.forEach((row, index) => {
+    for (let index = 0; index < standings.length; index += 1) {
+      const row = standings[index];
       const rank = index + 1;
-      insertArchive.run(
-        monthKey,
-        row.user_id,
-        row.username,
-        row.country,
-        row.points,
-        rank,
-        nowIso
+      await tx.execute(
+        `
+          INSERT INTO monthly_leaderboard_archives (
+            month_key, user_id, username, country, total_points, final_rank, archived_at
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+          ON CONFLICT (month_key, user_id) DO UPDATE SET
+            total_points = EXCLUDED.total_points,
+            final_rank = EXCLUDED.final_rank,
+            archived_at = EXCLUDED.archived_at
+        `,
+        [monthKey, row.user_id, row.username, row.country, row.points, rank, nowIso]
       );
       archived.push({
         userId: row.user_id,
@@ -335,17 +330,26 @@ function closeMonth(db, monthKey, options = {}) {
 
       if (rank === 1 || rank === 2) {
         const tier = rank === 1 ? 'VIP' : 'Standard';
-        const series = selectEligibleSeriesForWinner(db, row.country, nowIso);
-        insertReward.run(
-          monthKey,
-          row.user_id,
-          rank,
-          tier,
-          row.country,
-          series.seriesName,
-          series.country,
-          series.venueCity,
-          nowIso
+        const series = await selectEligibleSeriesForWinner(tx, row.country, nowIso);
+        await tx.execute(
+          `
+            INSERT INTO monthly_rewards (
+              month_key, user_id, final_rank, reward_tier, winner_country,
+              eligible_series, series_country, match_venue, status, updated_at
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending_verification', $9)
+            ON CONFLICT (month_key, final_rank) DO NOTHING
+          `,
+          [
+            monthKey,
+            row.user_id,
+            rank,
+            tier,
+            row.country,
+            series.seriesName,
+            series.country,
+            series.venueCity,
+            nowIso,
+          ]
         );
         rewards.push({
           monthKey,
@@ -359,16 +363,19 @@ function closeMonth(db, monthKey, options = {}) {
           status: 'pending_verification',
         });
       }
-    });
+    }
 
-    db.prepare("UPDATE monthly_competitions SET status = 'closed', closed_at = ? WHERE month_key = ?")
-      .run(nowIso, monthKey);
+    await tx.execute(
+      "UPDATE monthly_competitions SET status = 'closed', closed_at = $1 WHERE month_key = $2",
+      [nowIso, monthKey]
+    );
 
     const nextKey = options.nextMonthKey || nextMonthKey(monthKey);
-    db.prepare("INSERT OR IGNORE INTO monthly_competitions (month_key, status) VALUES (?, 'active')")
-      .run(nextKey);
+    await tx.execute(
+      "INSERT INTO monthly_competitions (month_key, status) VALUES ($1, 'active') ON CONFLICT (month_key) DO NOTHING",
+      [nextKey]
+    );
 
-    db.exec('COMMIT');
     return {
       alreadyClosed: false,
       monthKey,
@@ -376,31 +383,31 @@ function closeMonth(db, monthKey, options = {}) {
       archivedCount: archived.length,
       rewards,
     };
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+  });
 }
 
-function ensureMonthlyRollover(db, now = new Date()) {
+async function ensureMonthlyRollover(db, now = new Date()) {
   const currentKey = getCurrentMonthKey(now);
-  const expired = db
-    .prepare("SELECT month_key FROM monthly_competitions WHERE status = 'active' AND month_key < ? ORDER BY month_key ASC")
-    .all(currentKey);
+  const expired = await db.query(
+    "SELECT month_key FROM monthly_competitions WHERE status = 'active' AND month_key < $1 ORDER BY month_key ASC",
+    [currentKey]
+  );
 
   const closed = [];
   for (const row of expired) {
-    closed.push(closeMonth(db, row.month_key, { nextMonthKey: currentKey }));
+    closed.push(await closeMonth(db, row.month_key, { nextMonthKey: currentKey }));
   }
 
-  db.prepare("INSERT OR IGNORE INTO monthly_competitions (month_key, status) VALUES (?, 'active')")
-    .run(currentKey);
+  await db.execute(
+    "INSERT INTO monthly_competitions (month_key, status) VALUES ($1, 'active') ON CONFLICT (month_key) DO NOTHING",
+    [currentKey]
+  );
 
   return { currentMonthKey: currentKey, closedMonths: closed };
 }
 
-function evaluateMatchPredictions(db, matchId) {
-  const matchRow = db.prepare('SELECT * FROM matches WHERE id = ?').get(matchId);
+async function evaluateMatchPredictions(db, matchId) {
+  const matchRow = await db.queryOne('SELECT * FROM matches WHERE id = $1', [matchId]);
   if (!matchRow) {
     throw new Error(`Match ${matchId} not found`);
   }
@@ -409,45 +416,49 @@ function evaluateMatchPredictions(db, matchId) {
     throw new Error(`Match ${matchId} is ${match.status}; only completed matches can be evaluated`);
   }
 
-  const rules = getScoringRules(db);
-  const pendingPredictions = db
-    .prepare("SELECT * FROM predictions WHERE match_id = ? AND status = 'pending'")
-    .all(matchId);
+  const rules = await getScoringRules(db);
+  const pendingPredictions = await db.query(
+    "SELECT * FROM predictions WHERE match_id = $1 AND status = 'pending'",
+    [matchId]
+  );
 
   const nowIso = new Date().toISOString();
-  const activeMonth = getActiveMonthKey(db);
+  const activeMonth = await getActiveMonthKey(db);
 
-  db.exec('BEGIN');
-  try {
-    const updatePrediction = db.prepare(`
-      UPDATE predictions
-      SET points_awarded = ?, scoring_breakdown = ?, status = 'evaluated', evaluated_at = ?, month_key = ?
-      WHERE id = ?
-    `);
-    const updateUserTotal = db.prepare(`
-      UPDATE users SET total_points = total_points + ? WHERE id = ?
-    `);
-    const upsertMonthlyPoints = db.prepare(`
-      INSERT INTO monthly_user_points (month_key, user_id, points, predictions_count, updated_at)
-      VALUES (?, ?, ?, 1, ?)
-      ON CONFLICT(month_key, user_id) DO UPDATE SET
-        points = monthly_user_points.points + excluded.points,
-        predictions_count = monthly_user_points.predictions_count + 1,
-        updated_at = excluded.updated_at
-    `);
-
+  return db.transaction(async (tx) => {
     const results = [];
     for (const pred of pendingPredictions) {
       const { points, breakdown } = scorePrediction(pred, match, rules);
-      const compRow = db
-        .prepare('SELECT status FROM monthly_competitions WHERE month_key = ?')
-        .get(pred.month_key);
+      const compRow = await tx.queryOne(
+        'SELECT status FROM monthly_competitions WHERE month_key = $1',
+        [pred.month_key]
+      );
       const targetMonth =
         compRow && compRow.status === 'active' ? pred.month_key : activeMonth;
 
-      updatePrediction.run(points, breakdown, nowIso, targetMonth, pred.id);
-      updateUserTotal.run(points, pred.user_id);
-      upsertMonthlyPoints.run(targetMonth, pred.user_id, points, nowIso);
+      await tx.execute(
+        `
+          UPDATE predictions
+          SET points_awarded = $1, scoring_breakdown = $2, status = 'evaluated', evaluated_at = $3, month_key = $4
+          WHERE id = $5
+        `,
+        [points, breakdown, nowIso, targetMonth, pred.id]
+      );
+      await tx.execute('UPDATE users SET total_points = total_points + $1 WHERE id = $2', [
+        points,
+        pred.user_id,
+      ]);
+      await tx.execute(
+        `
+          INSERT INTO monthly_user_points (month_key, user_id, points, predictions_count, updated_at)
+          VALUES ($1, $2, $3, 1, $4)
+          ON CONFLICT (month_key, user_id) DO UPDATE SET
+            points = monthly_user_points.points + EXCLUDED.points,
+            predictions_count = monthly_user_points.predictions_count + 1,
+            updated_at = EXCLUDED.updated_at
+        `,
+        [targetMonth, pred.user_id, points, nowIso]
+      );
 
       results.push({
         predictionId: pred.id,
@@ -458,19 +469,17 @@ function evaluateMatchPredictions(db, matchId) {
       });
     }
 
-    db.prepare('UPDATE matches SET evaluated = 1, evaluated_at = ? WHERE id = ?')
-      .run(nowIso, matchId);
+    await tx.execute('UPDATE matches SET evaluated = TRUE, evaluated_at = $1 WHERE id = $2', [
+      nowIso,
+      matchId,
+    ]);
 
-    db.exec('COMMIT');
     return {
       matchId,
       evaluatedCount: results.length,
       results,
     };
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+  });
 }
 
 module.exports = {

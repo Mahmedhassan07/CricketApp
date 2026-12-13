@@ -35,7 +35,9 @@ class _MatchesScreenState extends State<MatchesScreen> {
 
   Future<void> _refresh() async {
     final future = AppServices.matches.getMatches();
-    setState(() => _matchesFuture = future);
+    setState(() {
+      _matchesFuture = future;
+    });
     await future;
   }
 

@@ -74,43 +74,50 @@ function verifyToken(token, secret) {
 }
 
 function createAuthMiddleware(db, jwtSecret) {
-  function requireAuth(req, res, next) {
-    const authHeader = req.headers.authorization || '';
-    const match = authHeader.match(/^Bearer\s+(.+)$/i);
-    if (!match) {
-      return res.status(401).json({ error: 'Authentication required' });
-    }
-    const payload = verifyToken(match[1], jwtSecret);
-    if (!payload || !payload.userId) {
-      return res.status(401).json({ error: 'Invalid or expired token' });
-    }
-    const user = db
-      .prepare(
-        'SELECT id, username, email, mobile_number, country, role, total_points, created_at FROM users WHERE id = ?'
-      )
-      .get(payload.userId);
-    if (!user) {
-      return res.status(401).json({ error: 'User account not found' });
-    }
-    req.user = user;
-    return next();
+  async function loadUserById(userId) {
+    return db.queryOne(
+      'SELECT id, username, email, mobile_number, country, role, total_points, created_at FROM users WHERE id = $1',
+      [userId]
+    );
   }
 
-  function optionalAuth(req, _res, next) {
-    const authHeader = req.headers.authorization || '';
-    const match = authHeader.match(/^Bearer\s+(.+)$/i);
-    if (match) {
-      const payload = verifyToken(match[1], jwtSecret);
-      if (payload && payload.userId) {
-        const user = db
-          .prepare(
-            'SELECT id, username, email, mobile_number, country, role, total_points, created_at FROM users WHERE id = ?'
-          )
-          .get(payload.userId);
-        if (user) req.user = user;
+  async function requireAuth(req, res, next) {
+    try {
+      const authHeader = req.headers.authorization || '';
+      const match = authHeader.match(/^Bearer\s+(.+)$/i);
+      if (!match) {
+        return res.status(401).json({ error: 'Authentication required' });
       }
+      const payload = verifyToken(match[1], jwtSecret);
+      if (!payload || !payload.userId) {
+        return res.status(401).json({ error: 'Invalid or expired token' });
+      }
+      const user = await loadUserById(payload.userId);
+      if (!user) {
+        return res.status(401).json({ error: 'User account not found' });
+      }
+      req.user = user;
+      return next();
+    } catch (err) {
+      return next(err);
     }
-    return next();
+  }
+
+  async function optionalAuth(req, _res, next) {
+    try {
+      const authHeader = req.headers.authorization || '';
+      const match = authHeader.match(/^Bearer\s+(.+)$/i);
+      if (match) {
+        const payload = verifyToken(match[1], jwtSecret);
+        if (payload && payload.userId) {
+          const user = await loadUserById(payload.userId);
+          if (user) req.user = user;
+        }
+      }
+      return next();
+    } catch (err) {
+      return next(err);
+    }
   }
 
   function requireAdmin(req, res, next) {

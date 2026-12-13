@@ -6,7 +6,7 @@ const {
   signToken,
   verifyPassword,
 } = require('./auth');
-const { rowToMatch, upsertMatch } = require('./db');
+const { parseJson, rowToMatch, toIso, upsertMatch } = require('./db');
 const { createCricApiService } = require('./cricApiService');
 const { buildSimulatedResultForMatch } = require('./mockData');
 const {
@@ -43,7 +43,7 @@ function sanitizeUser(row) {
     country: row.country,
     role: row.role,
     totalPoints: row.total_points,
-    createdAt: row.created_at,
+    createdAt: toIso(row.created_at),
   };
 }
 
@@ -63,9 +63,9 @@ function createApp({ db, config = {} }) {
 
   const { requireAuth, optionalAuth, requireAdmin } = createAuthMiddleware(db, jwtSecret);
 
-  function getActiveRankings(monthKey) {
-    const rows = db
-      .prepare(`
+  async function getActiveRankings(monthKey) {
+    const rows = await db.query(
+      `
         SELECT
           u.id AS user_id,
           u.username,
@@ -74,11 +74,12 @@ function createApp({ db, config = {} }) {
           COALESCE(mup.predictions_count, 0) AS predictions_count
         FROM users u
         LEFT JOIN monthly_user_points mup
-          ON mup.user_id = u.id AND mup.month_key = ?
+          ON mup.user_id = u.id AND mup.month_key = $1
         WHERE COALESCE(mup.points, 0) > 0 OR COALESCE(mup.predictions_count, 0) > 0
         ORDER BY points DESC, predictions_count DESC, u.id ASC
-      `)
-      .all(monthKey);
+      `,
+      [monthKey]
+    );
 
     return rows.map((r, idx) => ({
       rank: idx + 1,
@@ -98,8 +99,8 @@ function createApp({ db, config = {} }) {
     res.send('Wicketly API is running!');
   });
 
-  app.get('/api/health', (_req, res) => {
-    const rollover = ensureMonthlyRollover(db);
+  app.get('/api/health', async (_req, res) => {
+    const rollover = await ensureMonthlyRollover(db);
     res.json({
       ok: true,
       mode: cricApi.isMockMode() ? 'mock' : 'live',
@@ -163,7 +164,7 @@ function createApp({ db, config = {} }) {
   // Auth & Profile
   // -------------------------------------------------------------------------
 
-  app.post('/api/auth/register', (req, res) => {
+  app.post('/api/auth/register', async (req, res) => {
     const { username, email, mobileNumber, country, password } = req.body || {};
 
     const cleanUsername = String(username || '').trim();
@@ -188,9 +189,10 @@ function createApp({ db, config = {} }) {
       return res.status(400).json({ error: 'Password must be at least 6 characters' });
     }
 
-    const existing = db
-      .prepare('SELECT id, email, username FROM users WHERE LOWER(email) = ? OR LOWER(username) = ?')
-      .get(cleanEmail, cleanUsername.toLowerCase());
+    const existing = await db.queryOne(
+      'SELECT id, email, username FROM users WHERE LOWER(email) = $1 OR LOWER(username) = $2',
+      [cleanEmail, cleanUsername.toLowerCase()]
+    );
     if (existing) {
       const field = existing.email.toLowerCase() === cleanEmail ? 'Email' : 'Username';
       return res.status(409).json({ error: `${field} is already registered` });
@@ -199,21 +201,25 @@ function createApp({ db, config = {} }) {
     const nowIso = new Date().toISOString();
     const passwordHash = hashPassword(rawPassword);
 
-    const result = db
-      .prepare(`
+    const user = await db.queryOne(
+      `
         INSERT INTO users (username, email, mobile_number, country, password_hash, role, total_points, created_at)
-        VALUES (?, ?, ?, ?, ?, 'user', 0, ?)
-      `)
-      .run(cleanUsername, cleanEmail, cleanMobile, cleanCountry, passwordHash, nowIso);
+        VALUES ($1, $2, $3, $4, $5, 'user', 0, $6)
+        RETURNING *
+      `,
+      [cleanUsername, cleanEmail, cleanMobile, cleanCountry, passwordHash, nowIso]
+    );
 
-    const userId = Number(result.lastInsertRowid);
-    const activeMonth = getActiveMonthKey(db);
-    db.prepare(`
-      INSERT OR IGNORE INTO monthly_user_points (month_key, user_id, points, predictions_count, updated_at)
-      VALUES (?, ?, 0, 0, ?)
-    `).run(activeMonth, userId, nowIso);
+    const activeMonth = await getActiveMonthKey(db);
+    await db.execute(
+      `
+        INSERT INTO monthly_user_points (month_key, user_id, points, predictions_count, updated_at)
+        VALUES ($1, $2, 0, 0, $3)
+        ON CONFLICT (month_key, user_id) DO NOTHING
+      `,
+      [activeMonth, user.id, nowIso]
+    );
 
-    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
     const token = signToken({ userId: user.id, role: user.role }, jwtSecret);
 
     return res.status(201).json({
@@ -222,7 +228,7 @@ function createApp({ db, config = {} }) {
     });
   });
 
-  app.post('/api/auth/login', (req, res) => {
+  app.post('/api/auth/login', async (req, res) => {
     const { email, password } = req.body || {};
     const cleanEmail = String(email || '').trim().toLowerCase();
     const rawPassword = String(password || '');
@@ -231,9 +237,7 @@ function createApp({ db, config = {} }) {
       return res.status(400).json({ error: 'Email and password are required' });
     }
 
-    const user = db
-      .prepare('SELECT * FROM users WHERE LOWER(email) = ?')
-      .get(cleanEmail);
+    const user = await db.queryOne('SELECT * FROM users WHERE LOWER(email) = $1', [cleanEmail]);
     if (!user || !verifyPassword(rawPassword, user.password_hash)) {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
@@ -249,18 +253,19 @@ function createApp({ db, config = {} }) {
     res.json({ user: sanitizeUser(req.user) });
   });
 
-  app.get('/api/profile', requireAuth, (req, res) => {
-    const rollover = ensureMonthlyRollover(db);
+  app.get('/api/profile', requireAuth, async (req, res) => {
+    const rollover = await ensureMonthlyRollover(db);
     const activeMonth = rollover.currentMonthKey;
 
-    const rankings = getActiveRankings(activeMonth);
+    const rankings = await getActiveRankings(activeMonth);
     const myRankRow = rankings.find((r) => r.userId === req.user.id);
-    const monthlyRow = db
-      .prepare('SELECT points, predictions_count FROM monthly_user_points WHERE month_key = ? AND user_id = ?')
-      .get(activeMonth, req.user.id);
+    const monthlyRow = await db.queryOne(
+      'SELECT points, predictions_count FROM monthly_user_points WHERE month_key = $1 AND user_id = $2',
+      [activeMonth, req.user.id]
+    );
 
-    const predictions = db
-      .prepare(`
+    const predictionRows = await db.query(
+      `
         SELECT
           p.*,
           m.series,
@@ -271,20 +276,22 @@ function createApp({ db, config = {} }) {
           m.team2_json
         FROM predictions p
         JOIN matches m ON m.id = p.match_id
-        WHERE p.user_id = ?
+        WHERE p.user_id = $1
         ORDER BY p.created_at DESC
-      `)
-      .all(req.user.id)
-      .map((row) => formatPredictionRow(row));
+      `,
+      [req.user.id]
+    );
+    const predictions = predictionRows.map((row) => formatPredictionRow(row));
 
-    const rewards = db
-      .prepare(`
+    const rewardRows = await db.query(
+      `
         SELECT * FROM monthly_rewards
-        WHERE user_id = ?
+        WHERE user_id = $1
         ORDER BY month_key DESC, final_rank ASC
-      `)
-      .all(req.user.id)
-      .map(formatRewardRow);
+      `,
+      [req.user.id]
+    );
+    const rewards = rewardRows.map(formatRewardRow);
 
     res.json({
       user: sanitizeUser(req.user),
@@ -300,8 +307,8 @@ function createApp({ db, config = {} }) {
   // Normalized Matches & Scoring Rules
   // -------------------------------------------------------------------------
 
-  app.get('/api/scoring-rules', (_req, res) => {
-    res.json({ rules: getScoringRules(db) });
+  app.get('/api/scoring-rules', async (_req, res) => {
+    res.json({ rules: await getScoringRules(db) });
   });
 
   app.get('/api/cricket/matches', async (_req, res) => {
@@ -332,9 +339,9 @@ function createApp({ db, config = {} }) {
   // Predictions
   // -------------------------------------------------------------------------
 
-  app.get('/api/predictions/my', requireAuth, (req, res) => {
-    const rows = db
-      .prepare(`
+  app.get('/api/predictions/my', requireAuth, async (req, res) => {
+    const rows = await db.query(
+      `
         SELECT
           p.*,
           m.series,
@@ -345,17 +352,18 @@ function createApp({ db, config = {} }) {
           m.team2_json
         FROM predictions p
         JOIN matches m ON m.id = p.match_id
-        WHERE p.user_id = ?
+        WHERE p.user_id = $1
         ORDER BY p.created_at DESC
-      `)
-      .all(req.user.id);
+      `,
+      [req.user.id]
+    );
 
     res.json({ predictions: rows.map(formatPredictionRow) });
   });
 
-  app.get('/api/predictions/match/:matchId', requireAuth, (req, res) => {
-    const rows = db
-      .prepare(`
+  app.get('/api/predictions/match/:matchId', requireAuth, async (req, res) => {
+    const rows = await db.query(
+      `
         SELECT
           p.*,
           m.series,
@@ -366,16 +374,17 @@ function createApp({ db, config = {} }) {
           m.team2_json
         FROM predictions p
         JOIN matches m ON m.id = p.match_id
-        WHERE p.user_id = ? AND p.match_id = ?
+        WHERE p.user_id = $1 AND p.match_id = $2
         ORDER BY p.created_at ASC
-      `)
-      .all(req.user.id, req.params.matchId);
+      `,
+      [req.user.id, req.params.matchId]
+    );
 
     res.json({ predictions: rows.map(formatPredictionRow) });
   });
 
-  app.post('/api/predictions', requireAuth, (req, res) => {
-    const rollover = ensureMonthlyRollover(db);
+  app.post('/api/predictions', requireAuth, async (req, res) => {
+    const rollover = await ensureMonthlyRollover(db);
     const {
       matchId,
       predictionType,
@@ -388,7 +397,7 @@ function createApp({ db, config = {} }) {
       return res.status(400).json({ error: 'Valid matchId and predictionType are required' });
     }
 
-    const matchRow = db.prepare('SELECT * FROM matches WHERE id = ?').get(matchId);
+    const matchRow = await db.queryOne('SELECT * FROM matches WHERE id = $1', [matchId]);
     if (!matchRow) {
       return res.status(404).json({ error: 'Match not found' });
     }
@@ -401,9 +410,10 @@ function createApp({ db, config = {} }) {
       });
     }
 
-    const duplicate = db
-      .prepare('SELECT id FROM predictions WHERE user_id = ? AND match_id = ? AND prediction_type = ?')
-      .get(req.user.id, matchId, predictionType);
+    const duplicate = await db.queryOne(
+      'SELECT id FROM predictions WHERE user_id = $1 AND match_id = $2 AND prediction_type = $3',
+      [req.user.id, matchId, predictionType]
+    );
     if (duplicate) {
       return res.status(409).json({
         error: `You already submitted a ${predictionType} prediction for this match`,
@@ -446,14 +456,15 @@ function createApp({ db, config = {} }) {
     const nowIso = new Date().toISOString();
     const activeMonth = rollover.currentMonthKey;
 
-    const insertRes = db
-      .prepare(`
+    const inserted = await db.queryOne(
+      `
         INSERT INTO predictions (
           user_id, match_id, prediction_type, predicted_value,
           target_team_id, target_player_name, status, month_key, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)
-      `)
-      .run(
+        ) VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7, $8)
+        RETURNING id
+      `,
+      [
         req.user.id,
         matchId,
         predictionType,
@@ -461,19 +472,23 @@ function createApp({ db, config = {} }) {
         resolvedTeamId,
         resolvedPlayerName,
         activeMonth,
-        nowIso
-      );
+        nowIso,
+      ]
+    );
 
-    db.prepare(`
-      INSERT INTO monthly_user_points (month_key, user_id, points, predictions_count, updated_at)
-      VALUES (?, ?, 0, 1, ?)
-      ON CONFLICT(month_key, user_id) DO UPDATE SET
-        predictions_count = monthly_user_points.predictions_count + 1,
-        updated_at = excluded.updated_at
-    `).run(activeMonth, req.user.id, nowIso);
+    await db.execute(
+      `
+        INSERT INTO monthly_user_points (month_key, user_id, points, predictions_count, updated_at)
+        VALUES ($1, $2, 0, 1, $3)
+        ON CONFLICT (month_key, user_id) DO UPDATE SET
+          predictions_count = monthly_user_points.predictions_count + 1,
+          updated_at = EXCLUDED.updated_at
+      `,
+      [activeMonth, req.user.id, nowIso]
+    );
 
-    const created = db
-      .prepare(`
+    const created = await db.queryOne(
+      `
         SELECT
           p.*,
           m.series,
@@ -484,9 +499,10 @@ function createApp({ db, config = {} }) {
           m.team2_json
         FROM predictions p
         JOIN matches m ON m.id = p.match_id
-        WHERE p.id = ?
-      `)
-      .get(Number(insertRes.lastInsertRowid));
+        WHERE p.id = $1
+      `,
+      [Number(inserted.id)]
+    );
 
     return res.status(201).json({ prediction: formatPredictionRow(created) });
   });
@@ -501,20 +517,20 @@ function createApp({ db, config = {} }) {
   // Leaderboard & Rewards
   // -------------------------------------------------------------------------
 
-  app.get('/api/leaderboard', optionalAuth, (req, res) => {
-    const rollover = ensureMonthlyRollover(db);
+  app.get('/api/leaderboard', optionalAuth, async (req, res) => {
+    const rollover = await ensureMonthlyRollover(db);
     const requestedMonth = req.query.month
       ? String(req.query.month).trim()
       : rollover.currentMonthKey;
 
-    const months = db
-      .prepare('SELECT month_key, status, closed_at FROM monthly_competitions ORDER BY month_key DESC')
-      .all()
-      .map((m) => ({
-        monthKey: m.month_key,
-        status: m.status,
-        closedAt: m.closed_at,
-      }));
+    const monthRows = await db.query(
+      'SELECT month_key, status, closed_at FROM monthly_competitions ORDER BY month_key DESC'
+    );
+    const months = monthRows.map((m) => ({
+      monthKey: m.month_key,
+      status: m.status,
+      closedAt: toIso(m.closed_at),
+    }));
 
     const comp = months.find((m) => m.monthKey === requestedMonth);
     if (!comp) {
@@ -529,36 +545,38 @@ function createApp({ db, config = {} }) {
 
     let entries = [];
     if (comp.status === 'closed') {
-      entries = db
-        .prepare(`
+      const archiveRows = await db.query(
+        `
           SELECT final_rank AS rank, user_id, username, country, total_points AS points
           FROM monthly_leaderboard_archives
-          WHERE month_key = ?
+          WHERE month_key = $1
           ORDER BY final_rank ASC
-        `)
-        .all(requestedMonth)
-        .map((r) => ({
-          rank: r.rank,
-          userId: r.user_id,
-          username: r.username,
-          country: r.country,
-          points: r.points,
-          predictionsCount: null,
-        }));
+        `,
+        [requestedMonth]
+      );
+      entries = archiveRows.map((r) => ({
+        rank: r.rank,
+        userId: r.user_id,
+        username: r.username,
+        country: r.country,
+        points: r.points,
+        predictionsCount: null,
+      }));
     } else {
-      entries = getActiveRankings(requestedMonth);
+      entries = await getActiveRankings(requestedMonth);
     }
 
-    const rewards = db
-      .prepare(`
+    const rewardRows = await db.query(
+      `
         SELECT mr.*, u.username
         FROM monthly_rewards mr
         JOIN users u ON u.id = mr.user_id
-        WHERE mr.month_key = ?
+        WHERE mr.month_key = $1
         ORDER BY mr.final_rank ASC
-      `)
-      .all(requestedMonth)
-      .map(formatRewardRow);
+      `,
+      [requestedMonth]
+    );
+    const rewards = rewardRows.map(formatRewardRow);
 
     res.json({
       monthKey: requestedMonth,
@@ -570,36 +588,36 @@ function createApp({ db, config = {} }) {
     });
   });
 
-  app.get('/api/rewards/my', requireAuth, (req, res) => {
-    const rewards = db
-      .prepare(`
+  app.get('/api/rewards/my', requireAuth, async (req, res) => {
+    const rows = await db.query(
+      `
         SELECT mr.*, u.username
         FROM monthly_rewards mr
         JOIN users u ON u.id = mr.user_id
-        WHERE mr.user_id = ?
+        WHERE mr.user_id = $1
         ORDER BY mr.month_key DESC, mr.final_rank ASC
-      `)
-      .all(req.user.id)
-      .map(formatRewardRow);
+      `,
+      [req.user.id]
+    );
 
-    res.json({ rewards });
+    res.json({ rewards: rows.map(formatRewardRow) });
   });
 
   // -------------------------------------------------------------------------
   // Admin endpoints (Evaluation, Scoring Config, Month Close, Reward Fulfillment)
   // -------------------------------------------------------------------------
 
-  app.put('/api/admin/scoring-rules', requireAuth, requireAdmin, (req, res) => {
+  app.put('/api/admin/scoring-rules', requireAuth, requireAdmin, async (req, res) => {
     try {
-      const updated = updateScoringRules(db, req.body);
+      const updated = await updateScoringRules(db, req.body);
       res.json({ rules: updated });
     } catch (error) {
       res.status(400).json({ error: error.message });
     }
   });
 
-  app.post('/api/admin/matches/:id/complete', requireAuth, requireAdmin, (req, res) => {
-    const matchRow = db.prepare('SELECT * FROM matches WHERE id = ?').get(req.params.id);
+  app.post('/api/admin/matches/:id/complete', requireAuth, requireAdmin, async (req, res) => {
+    const matchRow = await db.queryOne('SELECT * FROM matches WHERE id = $1', [req.params.id]);
     if (!matchRow) {
       return res.status(404).json({ error: 'Match not found' });
     }
@@ -609,49 +627,53 @@ function createApp({ db, config = {} }) {
       ...existing,
       ...simulated,
     };
-    upsertMatch(db, updatedMatch);
-    const evaluation = evaluateMatchPredictions(db, updatedMatch.id);
+    await upsertMatch(db, updatedMatch);
+    const evaluation = await evaluateMatchPredictions(db, updatedMatch.id);
+    const refreshedRow = await db.queryOne('SELECT * FROM matches WHERE id = $1', [updatedMatch.id]);
     res.json({
-      match: rowToMatch(db.prepare('SELECT * FROM matches WHERE id = ?').get(updatedMatch.id)),
+      match: rowToMatch(refreshedRow),
       evaluation,
     });
   });
 
-  app.post('/api/admin/matches/:id/evaluate', requireAuth, requireAdmin, (req, res) => {
+  app.post('/api/admin/matches/:id/evaluate', requireAuth, requireAdmin, async (req, res) => {
     try {
-      const evaluation = evaluateMatchPredictions(db, req.params.id);
+      const evaluation = await evaluateMatchPredictions(db, req.params.id);
       res.json({ evaluation });
     } catch (error) {
       res.status(400).json({ error: error.message });
     }
   });
 
-  app.post('/api/admin/leaderboard/close-month', requireAuth, requireAdmin, (req, res) => {
+  app.post('/api/admin/leaderboard/close-month', requireAuth, requireAdmin, async (req, res) => {
     try {
-      const targetMonth = (req.body && req.body.monthKey) || getActiveMonthKey(db);
-      const outcome = closeMonth(db, targetMonth);
+      const targetMonth = (req.body && req.body.monthKey) || (await getActiveMonthKey(db));
+      const outcome = await closeMonth(db, targetMonth);
       res.json(outcome);
     } catch (error) {
       res.status(400).json({ error: error.message });
     }
   });
 
-  app.get('/api/admin/rewards', requireAuth, requireAdmin, (_req, res) => {
-    const rows = db
-      .prepare(`
+  app.get('/api/admin/rewards', requireAuth, requireAdmin, async (_req, res) => {
+    const rows = await db.query(
+      `
         SELECT mr.*, u.username, u.email, u.mobile_number
         FROM monthly_rewards mr
         JOIN users u ON u.id = mr.user_id
         ORDER BY mr.month_key DESC, mr.final_rank ASC
-      `)
-      .all();
+      `
+    );
 
     res.json({ rewards: rows.map(formatRewardRow) });
   });
 
-  app.patch('/api/admin/rewards/:id', requireAuth, requireAdmin, (req, res) => {
+  app.patch('/api/admin/rewards/:id', requireAuth, requireAdmin, async (req, res) => {
     const rewardId = Number(req.params.id);
-    const existing = db.prepare('SELECT * FROM monthly_rewards WHERE id = ?').get(rewardId);
+    if (!Number.isInteger(rewardId)) {
+      return res.status(400).json({ error: 'Invalid reward id' });
+    }
+    const existing = await db.queryOne('SELECT * FROM monthly_rewards WHERE id = $1', [rewardId]);
     if (!existing) {
       return res.status(404).json({ error: 'Reward record not found' });
     }
@@ -676,40 +698,44 @@ function createApp({ db, config = {} }) {
     const verifiedAt =
       nextStatus !== 'pending_verification' ? existing.verified_at || nowIso : existing.verified_at;
 
-    db.prepare(`
-      UPDATE monthly_rewards
-      SET
-        status = ?,
-        eligible_series = ?,
-        series_country = ?,
-        match_venue = ?,
-        fulfillment_notes = ?,
-        delivery_reference = ?,
-        verified_by = ?,
-        verified_at = ?,
-        updated_at = ?
-      WHERE id = ?
-    `).run(
-      nextStatus,
-      eligibleSeries || existing.eligible_series,
-      seriesCountry || existing.series_country,
-      matchVenue !== undefined ? matchVenue : existing.match_venue,
-      fulfillmentNotes !== undefined ? fulfillmentNotes : existing.fulfillment_notes,
-      deliveryReference !== undefined ? deliveryReference : existing.delivery_reference,
-      verifiedBy,
-      verifiedAt,
-      nowIso,
-      rewardId
+    await db.execute(
+      `
+        UPDATE monthly_rewards
+        SET
+          status = $1,
+          eligible_series = $2,
+          series_country = $3,
+          match_venue = $4,
+          fulfillment_notes = $5,
+          delivery_reference = $6,
+          verified_by = $7,
+          verified_at = $8,
+          updated_at = $9
+        WHERE id = $10
+      `,
+      [
+        nextStatus,
+        eligibleSeries || existing.eligible_series,
+        seriesCountry || existing.series_country,
+        matchVenue !== undefined ? matchVenue : existing.match_venue,
+        fulfillmentNotes !== undefined ? fulfillmentNotes : existing.fulfillment_notes,
+        deliveryReference !== undefined ? deliveryReference : existing.delivery_reference,
+        verifiedBy,
+        verifiedAt,
+        nowIso,
+        rewardId,
+      ]
     );
 
-    const updated = db
-      .prepare(`
+    const updated = await db.queryOne(
+      `
         SELECT mr.*, u.username, u.email, u.mobile_number
         FROM monthly_rewards mr
         JOIN users u ON u.id = mr.user_id
-        WHERE mr.id = ?
-      `)
-      .get(rewardId);
+        WHERE mr.id = $1
+      `,
+      [rewardId]
+    );
 
     res.json({ reward: formatRewardRow(updated) });
   });
@@ -718,8 +744,8 @@ function createApp({ db, config = {} }) {
 }
 
 function formatPredictionRow(row) {
-  const team1 = row.team1_json ? JSON.parse(row.team1_json) : null;
-  const team2 = row.team2_json ? JSON.parse(row.team2_json) : null;
+  const team1 = parseJson(row.team1_json, null);
+  const team2 = parseJson(row.team2_json, null);
   return {
     id: row.id,
     userId: row.user_id,
@@ -732,8 +758,8 @@ function formatPredictionRow(row) {
     scoringBreakdown: row.scoring_breakdown,
     status: row.status,
     monthKey: row.month_key,
-    createdAt: row.created_at,
-    evaluatedAt: row.evaluated_at,
+    createdAt: toIso(row.created_at),
+    evaluatedAt: toIso(row.evaluated_at),
     matchTitle: team1 && team2 ? `${team1.shortName} v ${team2.shortName}` : row.match_id,
     series: row.series || null,
     stage: row.stage || null,
@@ -760,8 +786,8 @@ function formatRewardRow(row) {
     fulfillmentNotes: row.fulfillment_notes,
     deliveryReference: row.delivery_reference,
     verifiedBy: row.verified_by,
-    verifiedAt: row.verified_at,
-    updatedAt: row.updated_at,
+    verifiedAt: toIso(row.verified_at),
+    updatedAt: toIso(row.updated_at),
   };
 }
 

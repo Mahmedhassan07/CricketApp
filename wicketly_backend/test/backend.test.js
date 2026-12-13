@@ -4,9 +4,10 @@ const http = require('node:http');
 const { initDatabase } = require('../db');
 const { createApp } = require('../app');
 const { ensureMonthlyRollover } = require('../scoringService');
+const { createCricApiService } = require('../cricApiService');
 
 async function startTestServer(options = {}) {
-  const db = initDatabase(':memory:', {
+  const db = await initDatabase(':memory:', {
     seedMockMatches: true,
     seedDemoData: options.seedDemoData ?? true,
   });
@@ -52,7 +53,7 @@ describe('Wicketly Backend MVP', () => {
 
   afterEach(async () => {
     await new Promise((resolve) => ctx.server.close(resolve));
-    ctx.db.close();
+    await ctx.db.close();
   });
 
   it('registers a user, hashes password securely, logs in, and loads profile', async () => {
@@ -283,13 +284,14 @@ describe('Wicketly Backend MVP', () => {
 
   it('auto-rolls over expired months and serves mock CricAPI endpoints', async () => {
     // Insert a past active month with points
-    ctx.db.prepare("INSERT INTO monthly_competitions (month_key, status) VALUES ('2025-01', 'active')").run();
-    const user = ctx.db.prepare("SELECT id FROM users WHERE email = 'aarav@wicketly.app'").get();
-    ctx.db.prepare(
-      "INSERT INTO monthly_user_points (month_key, user_id, points, predictions_count, updated_at) VALUES ('2025-01', ?, 200, 4, ?)"
-    ).run(user.id, '2025-01-15T00:00:00Z');
+    await ctx.db.execute("INSERT INTO monthly_competitions (month_key, status) VALUES ('2025-01', 'active')");
+    const user = await ctx.db.queryOne("SELECT id FROM users WHERE email = 'aarav@wicketly.app'");
+    await ctx.db.execute(
+      "INSERT INTO monthly_user_points (month_key, user_id, points, predictions_count, updated_at) VALUES ('2025-01', $1, 200, 4, $2)",
+      [user.id, '2025-01-15T00:00:00Z']
+    );
 
-    const rollover = ensureMonthlyRollover(ctx.db, new Date('2026-12-12T00:00:00Z'));
+    const rollover = await ensureMonthlyRollover(ctx.db, new Date('2026-12-12T00:00:00Z'));
     assert.equal(rollover.closedMonths.length, 1);
     assert.equal(rollover.closedMonths[0].monthKey, '2025-01');
 
@@ -297,5 +299,50 @@ describe('Wicketly Backend MVP', () => {
     assert.equal(mockMatches.status, 200);
     assert.equal(mockMatches.data.info.mock, true);
     assert.ok(mockMatches.data.data.length >= 2);
+  });
+
+  it('activates cooldown on CricAPI failure responses and resumes after cooldown expires', async () => {
+    let nowMs = 1_000_000;
+    let fetchCalls = 0;
+    let shouldFail = true;
+
+    const cricApi = createCricApiService({
+      db: ctx.db,
+      apiKey: 'test-live-key',
+      useMockApi: false,
+      nowFn: () => nowMs,
+      fetchImpl: async () => {
+        fetchCalls += 1;
+        if (shouldFail) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ status: 'failure', reason: 'Blocked for 15 minutes' }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ status: 'success', data: [] }),
+        };
+      },
+    });
+
+    const first = await cricApi.fetchFromCricAPI('currentMatches', { offset: 0 });
+    assert.equal(first.data.status, 'failure');
+    assert.equal(fetchCalls, 1);
+
+    // Subsequent call within 15 minutes reuses cooldown without hitting CricAPI again
+    nowMs += 5 * 60_000;
+    const second = await cricApi.fetchFromCricAPI('matches', { offset: 0 });
+    assert.equal(second.data.status, 'failure');
+    assert.equal(fetchCalls, 1);
+
+    // After 15 minutes pass, CricAPI is called again and clears cooldown on success
+    nowMs += 11 * 60_000;
+    shouldFail = false;
+    const third = await cricApi.fetchFromCricAPI('currentMatches', { offset: 0 });
+    assert.equal(third.data.status, 'success');
+    assert.equal(fetchCalls, 2);
   });
 });
